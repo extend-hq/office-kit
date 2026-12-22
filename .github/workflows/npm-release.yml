@@ -1,0 +1,148 @@
+name: Release npm packages
+on:
+  pull_request:
+    paths: &npm-paths
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'FONT-DATA-LICENSE'
+      - 'LICENSE'
+      - 'packages/build.mjs'
+      - 'packages/check.mjs'
+      - 'browser/**'
+      - 'package.json'
+      - 'MAP-DATA-LICENSE'
+      - 'packages/office-art/**'
+      - 'packages/office-fonts/**'
+      - 'packages/pages/**'
+      - 'scripts/build-office-fonts.py'
+      - 'packages/slides/**'
+      - 'scripts/bindings.py'
+      - 'scripts/binding_inputs.py'
+      - 'scripts/release.py'
+      - '.github/workflows/npm-release.yml'
+  push:
+    branches: [main]
+    paths: *npm-paths
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and check the packages without publishing them
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  queue: max
+
+jobs:
+  build:
+    if: github.event_name != 'push' || !github.event.created
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        package: [office-art, pages, slides]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30
+        with:
+          toolchain: 1.93.1
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+      - run: cargo install --locked wasm-pack@0.15.0
+      - run: python3 scripts/bindings.py check
+      - run: node packages/build.mjs ${{ matrix.package }}
+      - run: node packages/check.mjs ${{ matrix.package }}
+      - run: mkdir dist && npm pack ./packages/${{ matrix.package }} --pack-destination dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: npm-${{ matrix.package }}
+          path: dist/*.tgz
+          if-no-files-found: error
+
+  charts:
+    if: github.event_name != 'push' || !github.event.created
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30
+        with:
+          toolchain: 1.93.1
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+      - run: cargo install --locked wasm-pack@0.15.0
+      - run: npm run build:browser
+      - run: npm run check:browser
+      - run: mkdir dist && npm pack --pack-destination dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: npm-office-charts
+          path: dist/*.tgz
+          if-no-files-found: error
+
+  fonts:
+    if: github.event_name != 'push' || !github.event.created
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install fonttools==4.68.0 brotli==1.2.1
+      - run: npm run build:fonts
+      - run: node --input-type=module -e 'import { families } from "./packages/office-fonts/families.js"; await Promise.all(families.map(f => f.load()))'
+      - run: mkdir dist && npm pack ./packages/office-fonts --pack-destination dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: npm-office-fonts
+          path: dist/*.tgz
+          if-no-files-found: error
+
+  publish:
+    needs: [build, charts, fonts]
+    if: >-
+      github.repository == 'extend-hq/office-kit' &&
+      github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' &&
+      !inputs.dry_run
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      # Trusted publishing needs npm 11.5.1 or later.
+      - run: npm install --global npm@^11.5.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: npm-*
+          path: dist
+          merge-multiple: true
+      - name: Publish unpublished versions
+        run: |
+          for name in $(python3 scripts/bindings.py pending npm | python3 -c 'import json, sys; print(" ".join(json.load(sys.stdin)))'); do
+            npm publish dist/extend-ai-$name-*.tgz --access public
+          done

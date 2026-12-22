@@ -1,0 +1,49 @@
+{
+  "name": "@extend-ai/slides",
+  "version": "0.6.4",
+  "description": "Parse PowerPoint and OpenDocument presentations with WebAssembly",
+  "keywords": [
+    "pptx",
+    "ppt",
+    "odp",
+    "powerpoint",
+    "parser",
+    "wasm"
+  ],
+  "type": "module",
+  "license": "MIT AND Apache-2.0 AND OFL-1.1",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/extend-hq/office-kit.git",
+    "directory": "packages/slides"
+  },
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "node": "./index.node.js",
+      "default": "./index.js"
+    },
+    "./extend_ai_slides_bg.wasm": "./generated/extend_ai_slides_bg.wasm",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "index.node.js",
+    "index.d.ts",
+    "loader.js",
+    "generated/extend_ai_slides.js",
+    "generated/extend_ai_slides.d.ts",
+    "generated/extend_ai_slides_bg.wasm",
+    "LICENSE",
+    "FONT-DATA-LICENSE",
+    "THIRD-PARTY-NOTICES.txt"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "sideEffects": false,
+  "publishConfig": {
+    "access": "public"
+  }
+}

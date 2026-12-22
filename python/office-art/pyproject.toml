@@ -1,0 +1,31 @@
+[build-system]
+requires = ["maturin>=1.9.4,<2"]
+build-backend = "maturin"
+
+[project]
+name = "extend-office-art"
+description = "Render Office pictures, shapes, text fills and ink to SVG"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT AND Apache-2.0 AND OFL-1.1"
+license-files = ["LICENSE", "FONT-DATA-LICENSE", "THIRD-PARTY-NOTICES.txt"]
+keywords = ["ooxml", "drawingml", "office", "shapes", "svg"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Topic :: Office/Business",
+    "Topic :: Multimedia :: Graphics",
+    "Typing :: Typed",
+]
+dynamic = ["version"]
+
+[project.urls]
+Repository = "https://github.com/extend-hq/office-kit"
+Documentation = "https://github.com/extend-hq/office-kit/tree/main/python/office-art"
+
+[tool.maturin]
+module-name = "extend_office_art._native"
+python-source = "python"
+features = ["pyo3/extension-module"]

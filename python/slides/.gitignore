@@ -1,0 +1,8 @@
+/LICENSE
+/FONT-DATA-LICENSE
+/THIRD-PARTY-NOTICES.txt
+/target/
+/dist/
+__pycache__/
+*.so
+*.pyd

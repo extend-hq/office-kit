@@ -1,0 +1,19 @@
+[package]
+name = "odf-visual"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+extend-slides = { path = "../../crates/extend-slides" }
+extend-pages = { path = "../../crates/extend-pages" }
+serde_json = "1"
+extend-odf = { path = "../../crates/extend-odf" }
+extend-office-art = { path = "../../crates/extend-office-art" }
+extend-office-charts = { path = "../../crates/extend-office-charts" }
+
+[[bin]]
+name = "odf-visual"
+path = "snapshot.rs"

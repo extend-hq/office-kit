@@ -1,0 +1,142 @@
+[
+  {
+    "path": "xmloff/source/draw/ximpcustomshape.cxx",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/1f77d10d6938fd34972958f64b2bcfa54f8b1ba5/xmloff/source/draw/ximpcustomshape.cxx",
+    "sha256": "8a997adcb394fa5a4fe3c47ae066a4de955901e673e185fe963cfd5b8c3e6a05"
+  },
+  {
+    "path": "xmloff/source/draw/ximpshap.cxx",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/1f77d10d6938fd34972958f64b2bcfa54f8b1ba5/xmloff/source/draw/ximpshap.cxx",
+    "sha256": "69c0531e12739a7b0a3ccb16b1b4b9b6e871de3bfe23b4df70f43dfaa29e5517"
+  },
+  {
+    "path": "xmloff/source/draw/xexptran.cxx",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/1f77d10d6938fd34972958f64b2bcfa54f8b1ba5/xmloff/source/draw/xexptran.cxx",
+    "sha256": "528ebfb85a3b3b84cef2acc8573c65fbd21cfb0294438492a55eb2618e66fcdd"
+  },
+  {
+    "path": "svx/source/customshapes/EnhancedCustomShape2d.cxx",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/1f77d10d6938fd34972958f64b2bcfa54f8b1ba5/svx/source/customshapes/EnhancedCustomShape2d.cxx",
+    "sha256": "1c35df86a162a5041415416453cbd0f804b01a3b6a78ea3af36e05470e354623"
+  },
+  {
+    "path": "svx/source/customshapes/EnhancedCustomShapeFunctionParser.cxx",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/1f77d10d6938fd34972958f64b2bcfa54f8b1ba5/svx/source/customshapes/EnhancedCustomShapeFunctionParser.cxx",
+    "sha256": "169d6ee3878392faa977a00e372dfcce1c98a17a6cbe6c8bc66ab13c25b0f9ed"
+  },
+  {
+    "path": "xmloff/source/chart/SchXMLSeries2Context.cxx",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/1f77d10d6938fd34972958f64b2bcfa54f8b1ba5/xmloff/source/chart/SchXMLSeries2Context.cxx",
+    "sha256": "40db3c601541dda925777600f5f1a20a6ec0af315cc9d440c87f681b4655070f"
+  },
+  {
+    "path": "xmloff/source/chart/SchXMLPlotAreaContext.cxx",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/1f77d10d6938fd34972958f64b2bcfa54f8b1ba5/xmloff/source/chart/SchXMLPlotAreaContext.cxx",
+    "sha256": "0a09fb1f26ab4f6bb5466271ec5e90f1436790257dd02e74165b3f3d35daa3b2"
+  },
+  {
+    "path": "xmloff/source/chart/SchXMLTableContext.cxx",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/1f77d10d6938fd34972958f64b2bcfa54f8b1ba5/xmloff/source/chart/SchXMLTableContext.cxx",
+    "sha256": "641f69975e5a066cac478ffc704aae44e92baacf6b045576f9c8664ef66ea9ae"
+  },
+  {
+    "path": "basegfx/source/tools/gradienttools.cxx",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/1f77d10d6938fd34972958f64b2bcfa54f8b1ba5/basegfx/source/tools/gradienttools.cxx",
+    "sha256": "218799539a38cea3b26d01bddd2d87d4f6915e48c7c06ec6ed95e7ea5f6d093f"
+  },
+  {
+    "path": "xmloff/source/style/GradientStyle.cxx",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/1f77d10d6938fd34972958f64b2bcfa54f8b1ba5/xmloff/source/style/GradientStyle.cxx",
+    "sha256": "0ab425526c9693c924bd84046aa24c4602d422647956396d9c62ee3e073b344f"
+  },
+  {
+    "path": "chart2/source/view/charttypes/PieChart.cxx",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/1f77d10d6938fd34972958f64b2bcfa54f8b1ba5/chart2/source/view/charttypes/PieChart.cxx",
+    "sha256": "38810188db5452070b53c37de020a4db7e6c5b243cd5fe09461ac4a276af5b46"
+  },
+  {
+    "path": "chart2/source/view/main/ChartView.cxx",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/1f77d10d6938fd34972958f64b2bcfa54f8b1ba5/chart2/source/view/main/ChartView.cxx",
+    "sha256": "5b8ac26c375510be8331670a1cc89172e1309dc32d9fb0fe22f220f49805d2c8"
+  },
+  {
+    "path": "xmloff/source/chart/SchXMLTools.cxx",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/1f77d10d6938fd34972958f64b2bcfa54f8b1ba5/xmloff/source/chart/SchXMLTools.cxx",
+    "sha256": "930e6387cbb370b140c950da1251440d7f0a836e23b24b5121bc7ffe4f77e8ec"
+  },
+  {
+    "path": "chart2/source/view/axes/ScaleAutomatism.cxx",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/1f77d10d6938fd34972958f64b2bcfa54f8b1ba5/chart2/source/view/axes/ScaleAutomatism.cxx",
+    "sha256": "86910cd4771cb1e7af4ec00dcc73d7efd89e65614bc8049eb508e3f29fc5a3e0"
+  },
+  {
+    "path": "chart2/source/view/axes/VCartesianAxis.cxx",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/1f77d10d6938fd34972958f64b2bcfa54f8b1ba5/chart2/source/view/axes/VCartesianAxis.cxx",
+    "sha256": "60710b9a1b9d88120733ae9d05b0efa399f29c548d27ad1572b5ace92d2820bf"
+  },
+  {
+    "path": "chart2/source/view/main/VLegend.cxx",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/1f77d10d6938fd34972958f64b2bcfa54f8b1ba5/chart2/source/view/main/VLegend.cxx",
+    "sha256": "112aa89de06a5a08f853197f775b38a869ca6add11c23b7a34fc87b92c6e4362"
+  },
+  {
+    "path": "chart2/source/view/main/LabelPositionHelper.cxx",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/1f77d10d6938fd34972958f64b2bcfa54f8b1ba5/chart2/source/view/main/LabelPositionHelper.cxx",
+    "sha256": "c516bc85eecc829a1188cad5b9600e650067bc44eed09deb4854611f6c669344"
+  },
+  {
+    "path": "chart2/source/view/axes/Tickmarks.cxx",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/1f77d10d6938fd34972958f64b2bcfa54f8b1ba5/chart2/source/view/axes/Tickmarks.cxx",
+    "sha256": "51f58efa423a7c9d25b0a382b353000cd686c6fa4efa3774c6225d7ea5b0543d"
+  },
+  {
+    "path": "chart2/source/view/main/VTitle.cxx",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/1f77d10d6938fd34972958f64b2bcfa54f8b1ba5/chart2/source/view/main/VTitle.cxx",
+    "sha256": "840be59e89c87c4a5123a0ca2d744c807e1e34b7d39cfe7ae162bc32eba9f9c6"
+  },
+  {
+    "path": "chart2/source/view/axes/VAxisProperties.cxx",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/1f77d10d6938fd34972958f64b2bcfa54f8b1ba5/chart2/source/view/axes/VAxisProperties.cxx",
+    "sha256": "40fe39765a67ccf1572e8b0b63fa7cc66e64f1ee4c2840e0fa1f555dd7ef5845"
+  },
+  {
+    "path": "chart2/source/view/inc/ViewDefines.hxx",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/1f77d10d6938fd34972958f64b2bcfa54f8b1ba5/chart2/source/view/inc/ViewDefines.hxx",
+    "sha256": "fffcc9ca8e6a147d8c997897cbb94068f98e8123400435de2d229ad6b2b72ad4"
+  },
+  {
+    "path": "chart2/source/view/axes/VPolarAngleAxis.cxx",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/1f77d10d6938fd34972958f64b2bcfa54f8b1ba5/chart2/source/view/axes/VPolarAngleAxis.cxx",
+    "sha256": "15d4f7309c35d79e28bb75af18997d10454e2e75722fa82d340a5d13b43dd536"
+  },
+  {
+    "path": "chart2/source/view/axes/VPolarAxis.cxx",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/1f77d10d6938fd34972958f64b2bcfa54f8b1ba5/chart2/source/view/axes/VPolarAxis.cxx",
+    "sha256": "7949699368b4f99b1f53567267958fe5b88ff6a47400a30fc7d55556829b688f"
+  },
+  {
+    "path": "chart2/source/view/charttypes/NetChart.cxx",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/1f77d10d6938fd34972958f64b2bcfa54f8b1ba5/chart2/source/view/charttypes/NetChart.cxx",
+    "sha256": "00902ea86882175c6940fcaf78c0dd0cebc1dc4f59474c162822e3f9dde5e827"
+  },
+  {
+    "path": "chart2/source/view/charttypes/VSeriesPlotter.cxx",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/1f77d10d6938fd34972958f64b2bcfa54f8b1ba5/chart2/source/view/charttypes/VSeriesPlotter.cxx",
+    "sha256": "c237f5607f2dc29e7565a5393c03adf65463af78015ae94d4ae28f42b6280448"
+  },
+  {
+    "path": "chart2/source/view/diagram/VDiagram.cxx",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/1f77d10d6938fd34972958f64b2bcfa54f8b1ba5/chart2/source/view/diagram/VDiagram.cxx",
+    "sha256": "2b9d390f775c3980af14f5814e7849da5b93d070d3f30100fe0324d34fbc5d42"
+  },
+  {
+    "path": "chart2/source/view/main/PolarLabelPositionHelper.cxx",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/1f77d10d6938fd34972958f64b2bcfa54f8b1ba5/chart2/source/view/main/PolarLabelPositionHelper.cxx",
+    "sha256": "e67d4a403752b32c291f271b089eb334b4c713a530ee59a9d95b110b09a62aaa"
+  },
+  {
+    "path": "chart2/source/view/main/ShapeFactory.cxx",
+    "url": "https://raw.githubusercontent.com/LibreOffice/core/1f77d10d6938fd34972958f64b2bcfa54f8b1ba5/chart2/source/view/main/ShapeFactory.cxx",
+    "sha256": "28191414536ebc61ac339b9d0b02664ac93d3b76a8de625de252b1962a5407eb"
+  }
+]

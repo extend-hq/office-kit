@@ -1,0 +1,49 @@
+[package]
+name = "extend-pages"
+version = "0.6.7"
+edition.workspace = true
+license.workspace = true
+description = "Native DOCX, DOC and ODT parsing with a shared document model and DOCX serialization"
+repository = "https://github.com/extend-hq/office-kit"
+documentation = "https://docs.rs/extend-pages"
+keywords = ["docx", "doc", "odt", "parser", "wasm"]
+categories = ["parser-implementations", "text-processing"]
+readme = "README.md"
+include = ["src/**", "tests/*.rs", "examples/*.rs", "README.md", "CHANGELOG.md", "third-party/**", "LICENSE", "Cargo.toml"]
+
+[features]
+default = ["native-deflate"]
+native-deflate = ["dep:libdeflater"]
+
+[dependencies]
+extend-office-art = { version = "=0.3.0", path = "../extend-office-art" }
+extend-office-charts = { version = "=0.4.0", path = "../extend-office-charts" }
+extend-odf = { version = "=0.4.0", path = "../extend-odf" }
+itoa = "1"
+n2words = "0.1.1"
+numbertext = { version = "0.1.0", default-features = false, features = [
+    "lang-bg", "lang-ca", "lang-cs", "lang-et", "lang-fi", "lang-hu", "lang-no",
+    "lang-ro", "lang-ru", "lang-sk", "lang-sl", "lang-sv",
+] }
+serde = { workspace = true, features = ["rc"] }
+serde_json.workspace = true
+serde_bytes.workspace = true
+miniz_oxide.workspace = true
+memchr = "2"
+zlib-rs = { version = "0.6.8", default-features = false, features = ["std"] }
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-script", "unicode-gencat", "unicode-perl"] }
+quick-xml = "0.42"
+base64 = "0.22"
+base64-simd = "=0.8.0"
+roxmltree = "0.20"
+sha2 = "0.10"
+unicode-segmentation = "=1.12.0"
+
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+sha2 = { version = "0.10", features = ["asm"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+simdutf8 = "=0.1.5"
+arc-swap = "=1.9.3"
+libdeflater = { version = "1.26.1", optional = true }
+rayon = "=1.12.0"

@@ -1,0 +1,26 @@
+[
+  {
+    "id": "carlito",
+    "family": "Carlito",
+    "original": "Calibri",
+    "prefix": "Carlito"
+  },
+  {
+    "id": "arimo",
+    "family": "Arimo",
+    "original": "Arial",
+    "prefix": "Arimo"
+  },
+  {
+    "id": "tinos",
+    "family": "Tinos",
+    "original": "Times New Roman",
+    "prefix": "Tinos"
+  },
+  {
+    "id": "cousine",
+    "family": "Cousine",
+    "original": "Courier New",
+    "prefix": "Cousine"
+  }
+]

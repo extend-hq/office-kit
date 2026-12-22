@@ -1,0 +1,923 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::LazyLock;
+
+use miniz_oxide::inflate::{decompress_to_vec_with_limit, TINFLStatus};
+
+use crate::package::{OoxmlPackage, OoxmlPart};
+
+const ZIP_LOCAL_FILE_HEADER_SIGNATURE: u32 = 0x0403_4b50;
+const ZIP_CENTRAL_DIRECTORY_SIGNATURE: u32 = 0x0201_4b50;
+const ZIP_EOCD_SIGNATURE: u32 = 0x0605_4b50;
+const UTF8_FLAG: u16 = 0x0800;
+const STORE_COMPRESSION: u16 = 0;
+const DEFLATE_COMPRESSION: u16 = 8;
+
+/// Expanded bytes any archive may produce, whatever its size.
+const BASE_EXPANDED_BYTES: usize = 64 * 1024 * 1024;
+/// Expanded bytes allowed per archive byte on top of the base. Word documents stay far
+/// below this; DEFLATE can reach about 1000.
+const MAX_EXPANSION_RATIO: usize = 200;
+/// Expanded bytes allowed beyond the size of the archive itself.
+const MAX_ADDED_BYTES: usize = 512 * 1024 * 1024;
+/// Element weight any document may have, the weight allowed per archive byte on top of it
+/// and the most a document may have. Documents stay well below one element per byte.
+const BASE_STRUCTURE_WEIGHT: usize = 2_000_000;
+const STRUCTURE_WEIGHT_PER_BYTE: usize = 4;
+const MAX_STRUCTURE_WEIGHT: usize = 20_000_000;
+/// Largest entry inflated in one step, and the most an entry may produce when it holds
+/// more than it declares.
+const DIRECT_ENTRY_BYTES: usize = 64 * 1024 * 1024;
+
+const DEFAULT_DOCUMENT_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t/></w:r></w:p>
+    <w:sectPr>
+      <w:pgSz w:w="12240" w:h="15840"/>
+      <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/>
+    </w:sectPr>
+  </w:body>
+</w:document>"#;
+
+const DEFAULT_CONTENT_TYPES_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>"#;
+
+const DEFAULT_ROOT_RELS_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>"#;
+
+const DEFAULT_DOCUMENT_RELS_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>"#;
+
+struct ZipEntry {
+    name: String,
+    compression_method: u16,
+    compressed_size: u32,
+    uncompressed_size: u32,
+    local_header_offset: u32,
+}
+
+fn read_u16_le(bytes: &[u8], offset: usize) -> u16 {
+    u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
+}
+
+fn read_u32_le(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes([
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+    ])
+}
+
+fn write_u16_le(out: &mut [u8], offset: usize, value: u16) {
+    out[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+}
+
+fn write_u32_le(out: &mut [u8], offset: usize, value: u32) {
+    out[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+fn find_eocd_offset(bytes: &[u8]) -> Result<usize, String> {
+    const MINIMUM_LENGTH: usize = 22;
+    if bytes.len() < MINIMUM_LENGTH {
+        return Err("Invalid DOCX ZIP: too small to contain EOCD".to_string());
+    }
+
+    let max_comment_length = 0xffff;
+    let search_start = bytes
+        .len()
+        .saturating_sub(MINIMUM_LENGTH + max_comment_length);
+
+    let mut index = bytes.len().saturating_sub(MINIMUM_LENGTH);
+    while index >= search_start {
+        if read_u32_le(bytes, index) == ZIP_EOCD_SIGNATURE {
+            return Ok(index);
+        }
+        if index == 0 {
+            break;
+        }
+        index -= 1;
+    }
+
+    Err("Invalid DOCX ZIP: end of central directory not found".to_string())
+}
+
+fn parse_central_directory(bytes: &[u8]) -> Result<Vec<ZipEntry>, String> {
+    let eocd_offset = find_eocd_offset(bytes)?;
+    let total_entries = read_u16_le(bytes, eocd_offset + 10) as usize;
+    let central_directory_offset = read_u32_le(bytes, eocd_offset + 16) as usize;
+
+    let mut entries = Vec::with_capacity(total_entries);
+    let mut cursor = central_directory_offset;
+
+    for _ in 0..total_entries {
+        if cursor.checked_add(46).is_none_or(|end| end > bytes.len())
+            || read_u32_le(bytes, cursor) != ZIP_CENTRAL_DIRECTORY_SIGNATURE
+        {
+            return Err("Invalid DOCX ZIP: malformed central directory".to_string());
+        }
+
+        let compression_method = read_u16_le(bytes, cursor + 10);
+        let compressed_size = read_u32_le(bytes, cursor + 20);
+        let uncompressed_size = read_u32_le(bytes, cursor + 24);
+        let file_name_length = read_u16_le(bytes, cursor + 28) as usize;
+        let extra_field_length = read_u16_le(bytes, cursor + 30) as usize;
+        let file_comment_length = read_u16_le(bytes, cursor + 32) as usize;
+        let local_header_offset = read_u32_le(bytes, cursor + 42);
+
+        let file_name_start = cursor + 46;
+        let file_name_end = file_name_start + file_name_length;
+        if file_name_end
+            .checked_add(extra_field_length + file_comment_length)
+            .is_none_or(|end| end > bytes.len())
+        {
+            return Err("Invalid DOCX ZIP: truncated directory entry".into());
+        }
+        let name = String::from_utf8_lossy(&bytes[file_name_start..file_name_end]).into_owned();
+
+        entries.push(ZipEntry {
+            name,
+            compression_method,
+            compressed_size,
+            uncompressed_size,
+            local_header_offset,
+        });
+
+        cursor = file_name_end + extra_field_length + file_comment_length;
+    }
+
+    Ok(entries)
+}
+
+fn expanded_size_error() -> String {
+    "Invalid DOCX ZIP: expanded size limit exceeded".to_string()
+}
+
+/// Expanded bytes an archive may still produce, shared by the threads reading it.
+struct ExpansionBudget(AtomicUsize);
+
+impl ExpansionBudget {
+    /// Checks the directory before anything is read. Entries that share compressed bytes
+    /// would let a small archive expand without limit, so their sizes must fit the file.
+    fn new(archive_bytes: usize, entries: &[ZipEntry]) -> Result<Self, String> {
+        let limit = archive_bytes
+            .saturating_mul(MAX_EXPANSION_RATIO)
+            .saturating_add(BASE_EXPANDED_BYTES)
+            .min(archive_bytes.saturating_add(MAX_ADDED_BYTES));
+        let (compressed, expanded) = entries.iter().fold((0u64, 0u64), |sizes, entry| {
+            (
+                sizes.0 + u64::from(entry.compressed_size),
+                sizes.1 + u64::from(entry.uncompressed_size),
+            )
+        });
+        if compressed > archive_bytes as u64 {
+            return Err("Invalid DOCX ZIP: overlapping entries".to_string());
+        }
+        if expanded > limit as u64 {
+            return Err(expanded_size_error());
+        }
+        Ok(Self(AtomicUsize::new(limit)))
+    }
+
+    fn remaining(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    fn take(&self, bytes: usize) -> Result<(), String> {
+        self.0
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(bytes))
+            .map(|_| ())
+            .map_err(|_| expanded_size_error())
+    }
+}
+
+fn inflate_raw(data: &[u8], limit: usize) -> Result<Vec<u8>, String> {
+    decompress_to_vec_with_limit(data, limit).map_err(|error| match error.status {
+        TINFLStatus::HasMoreOutput => expanded_size_error(),
+        status => format!("Failed to inflate DOCX ZIP entry: {status:?}"),
+    })
+}
+
+#[derive(Default)]
+struct ZipInflater {
+    #[cfg(all(feature = "native-deflate", not(target_arch = "wasm32")))]
+    native: libdeflater::Decompressor,
+}
+
+impl ZipInflater {
+    fn decode(&mut self, compressed: &[u8], output: &mut [u8]) -> Option<usize> {
+        #[cfg(all(feature = "native-deflate", not(target_arch = "wasm32")))]
+        if let Ok(length) = self.native.deflate_decompress(compressed, output) {
+            return Some(length);
+        }
+        let (decoded, status) = zlib_rs::decompress_slice(
+            output,
+            compressed,
+            zlib_rs::InflateConfig { window_bits: -15 },
+        );
+        (status == zlib_rs::ReturnCode::Ok).then_some(decoded.len())
+    }
+}
+
+fn extract_entry_data(
+    bytes: &[u8],
+    entry: &ZipEntry,
+    inflater: &mut ZipInflater,
+    budget: &ExpansionBudget,
+) -> Result<Vec<u8>, String> {
+    let local_header_offset = entry.local_header_offset as usize;
+
+    if local_header_offset
+        .checked_add(30)
+        .is_none_or(|end| end > bytes.len())
+        || read_u32_le(bytes, local_header_offset) != ZIP_LOCAL_FILE_HEADER_SIGNATURE
+    {
+        return Err(format!(
+            "Invalid DOCX ZIP: bad local header for {}",
+            entry.name
+        ));
+    }
+
+    let file_name_length = read_u16_le(bytes, local_header_offset + 26) as usize;
+    let extra_field_length = read_u16_le(bytes, local_header_offset + 28) as usize;
+    let payload_offset = local_header_offset + 30 + file_name_length + extra_field_length;
+    let payload_end = payload_offset
+        .checked_add(entry.compressed_size as usize)
+        .ok_or("Invalid DOCX ZIP: entry size overflow")?;
+    let compressed_data = bytes
+        .get(payload_offset..payload_end)
+        .ok_or("Invalid DOCX ZIP: truncated entry")?;
+
+    if entry.compression_method == STORE_COMPRESSION {
+        budget.take(compressed_data.len())?;
+        return Ok(compressed_data.to_vec());
+    }
+
+    if entry.compression_method == DEFLATE_COMPRESSION {
+        let expected = entry.uncompressed_size as usize;
+        if expected <= DIRECT_ENTRY_BYTES
+            && expected <= compressed_data.len().saturating_mul(512).max(1024 * 1024)
+        {
+            let mut output = vec![0; expected];
+            if let Some(length) = inflater.decode(compressed_data, &mut output) {
+                budget.take(length)?;
+                output.truncate(length);
+                return Ok(output);
+            }
+        }
+        let limit = expected.max(DIRECT_ENTRY_BYTES).min(budget.remaining());
+        let output = inflate_raw(compressed_data, limit)?;
+        budget.take(output.len())?;
+        return Ok(output);
+    }
+
+    Err(format!(
+        "Unsupported DOCX ZIP compression method {} for {}",
+        entry.compression_method, entry.name
+    ))
+}
+
+pub fn is_text_part(part_name: &str) -> bool {
+    if part_name == "[Content_Types].xml" {
+        return true;
+    }
+
+    match part_name.rsplit_once('.') {
+        Some((_, extension)) => {
+            extension.eq_ignore_ascii_case("xml")
+                || extension.eq_ignore_ascii_case("rels")
+                || extension.eq_ignore_ascii_case("txt")
+        }
+        None => false,
+    }
+}
+
+fn decode_xml_part(bytes: Vec<u8>) -> Result<String, String> {
+    let big_endian = bytes.starts_with(&[0xfe, 0xff]) || bytes.starts_with(&[0, b'<', 0, b'?']);
+    let little_endian = bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[b'<', 0, b'?', 0]);
+    if big_endian || little_endian {
+        let skip = if bytes.starts_with(&[0xfe, 0xff]) || bytes.starts_with(&[0xff, 0xfe]) {
+            2
+        } else {
+            0
+        };
+        let body = &bytes[skip..];
+        if body.len() % 2 != 0 {
+            return Err("Invalid UTF-16 XML byte length".into());
+        }
+        let units = body
+            .chunks_exact(2)
+            .map(|pair| {
+                if big_endian {
+                    u16::from_be_bytes([pair[0], pair[1]])
+                } else {
+                    u16::from_le_bytes([pair[0], pair[1]])
+                }
+            })
+            .collect::<Vec<_>>();
+        let xml =
+            String::from_utf16(&units).map_err(|error| format!("Invalid UTF-16 XML: {error}"))?;
+        static ENCODING: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(
+                r#"(?i)encoding[\x09-\x0D\x20]*=[\x09-\x0D\x20]*["']UTF-16(?:LE|BE)?["']"#,
+            )
+            .unwrap()
+        });
+        let encoding = &*ENCODING;
+        return Ok(encoding.replace(&xml, "encoding=\"UTF-8\"").into_owned());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if simdutf8::basic::from_utf8(&bytes).is_ok() {
+        // SAFETY: The complete buffer passed UTF-8 validation.
+        return Ok(unsafe { String::from_utf8_unchecked(bytes) });
+    }
+    String::from_utf8(bytes)
+        .map_err(|error| format!("Invalid or unsupported XML encoding: {error}"))
+}
+
+fn structure_weight_limit(archive_bytes: usize) -> usize {
+    archive_bytes
+        .saturating_mul(STRUCTURE_WEIGHT_PER_BYTE)
+        .saturating_add(BASE_STRUCTURE_WEIGHT)
+        .min(MAX_STRUCTURE_WEIGHT)
+}
+
+/// Decodes a text entry and rejects XML whose structure the parser cannot walk safely.
+/// Custom XML is application data that the document only refers to, so an oversized one
+/// is left out of parsing instead of failing the document.
+fn text_part(name: String, bytes: Vec<u8>, spare_weight: &mut usize) -> Result<OoxmlPart, String> {
+    let content = decode_xml_part(bytes)?;
+    if !name.starts_with("customXml/") && !name.ends_with(".txt") {
+        *spare_weight = crate::xml_limits::check(&content)
+            .and_then(|weight| {
+                spare_weight.checked_sub(weight).ok_or_else(|| "too many elements".to_string())
+            })
+            .map_err(|error| format!("Unsupported DOCX structure in {name}: {error}"))?;
+    }
+    Ok(OoxmlPart { name, content })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[cold]
+fn parallel_entry_data(
+    bytes: &[u8],
+    entries: &[ZipEntry],
+    budget: &ExpansionBudget,
+) -> Option<Vec<Option<Result<Vec<u8>, String>>>> {
+    if bytes.len() < 16 * 1024
+        || entries.iter().map(|entry| u64::from(entry.uncompressed_size)).sum::<u64>() < 64 * 1024
+        || entries.iter().filter(|entry| {
+            !entry.name.ends_with('/')
+                && entry.compression_method == DEFLATE_COMPRESSION
+                && entry.uncompressed_size >= 16 * 1024
+        }).take(2).count() < 2
+    {
+        return None;
+    }
+    let pool = crate::parse::worker_pool()?;
+    let mut jobs: Vec<_> = entries.iter().enumerate()
+        .filter_map(|(index, entry)| (!entry.name.ends_with('/')).then_some(index))
+        .collect();
+    jobs.sort_unstable_by_key(|&index| std::cmp::Reverse(entries[index].uncompressed_size));
+    // The caller and the workers claim entries from one queue, largest first. A worker that
+    // is busy or slow to wake leaves its share to the others instead of stalling the join.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let claim = || jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)).copied();
+    let drain = |output: &mut Vec<(usize, Result<Vec<u8>, String>)>| {
+        let Some(mut index) = claim() else { return };
+        let mut inflater = ZipInflater::default();
+        loop {
+            output.push((index, extract_entry_data(bytes, &entries[index], &mut inflater, budget)));
+            match claim() {
+                Some(claimed) => index = claimed,
+                None => return,
+            }
+        }
+    };
+    let drain = &drain;
+    let mut outputs: [Vec<(usize, Result<Vec<u8>, String>)>; 4] = std::array::from_fn(|_| Vec::new());
+    let (caller, workers) = outputs.split_first_mut().unwrap();
+    pool.in_place_scope(|scope| {
+        for output in workers.iter_mut().take(pool.current_num_threads()) {
+            scope.spawn(move |_| drain(output));
+        }
+        drain(caller);
+    });
+    let mut result: Vec<_> = (0..entries.len()).map(|_| None).collect();
+    for (index, value) in outputs.into_iter().flatten() {
+        result[index] = Some(value);
+    }
+    Some(result)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[cold]
+fn package_from_parallel_entries(
+    entries: Vec<ZipEntry>,
+    results: Vec<Option<Result<Vec<u8>, String>>>,
+    mut spare_weight: usize,
+) -> Result<OoxmlPackage, String> {
+    let mut parts = HashMap::new();
+    let mut binary_assets = HashMap::new();
+    for (entry, data) in entries.into_iter().zip(results) {
+        if entry.name.ends_with('/') {
+            continue;
+        }
+        let data = data.expect("scheduled ZIP entry")?;
+        if is_text_part(&entry.name) {
+            parts.insert(entry.name.clone(), text_part(entry.name, data, &mut spare_weight)?);
+        } else {
+            binary_assets.insert(entry.name, data);
+        }
+    }
+    let package = OoxmlPackage { parts, binary_assets, warnings: Vec::new() };
+    let main_part = crate::package::main_document_part_name(&package);
+    if !package.parts.contains_key(&main_part) {
+        return Err(format!("Invalid DOCX: missing {main_part}"));
+    }
+    Ok(package)
+}
+
+pub fn parse_docx(bytes: &[u8]) -> Result<OoxmlPackage, String> {
+    if bytes.is_empty() {
+        return Err("DOCX input cannot be empty".to_string());
+    }
+
+    let entries = parse_central_directory(bytes)?;
+    let budget = ExpansionBudget::new(bytes.len(), &entries)?;
+    let mut spare_weight = structure_weight_limit(bytes.len());
+    #[cfg(not(target_arch = "wasm32"))]
+    if bytes.len() >= 16 * 1024 {
+        if let Some(parallel) = parallel_entry_data(bytes, &entries, &budget) {
+            return package_from_parallel_entries(entries, parallel, spare_weight);
+        }
+    }
+    let mut parts = HashMap::new();
+    let mut binary_assets = HashMap::new();
+    let mut inflater = ZipInflater::default();
+
+    for entry in entries {
+        if entry.name.ends_with('/') {
+            continue;
+        }
+
+        let file_bytes = extract_entry_data(bytes, &entry, &mut inflater, &budget)?;
+
+        if is_text_part(&entry.name) {
+            parts.insert(entry.name.clone(), text_part(entry.name, file_bytes, &mut spare_weight)?);
+            continue;
+        }
+
+        binary_assets.insert(entry.name, file_bytes);
+    }
+
+    let package = OoxmlPackage {
+        parts,
+        binary_assets,
+        warnings: Vec::new(),
+    };
+    let main_part = crate::package::main_document_part_name(&package);
+    if !package.parts.contains_key(&main_part) {
+        return Err(format!("Invalid DOCX: missing {main_part}"));
+    }
+    Ok(package)
+}
+
+fn create_crc32_table() -> [u32; 256] {
+    let mut table = [0u32; 256];
+    for index in 0..256 {
+        let mut value = index as u32;
+        for _ in 0..8 {
+            value = if value & 1 == 1 {
+                (value >> 1) ^ 0xedb8_8320
+            } else {
+                value >> 1
+            };
+        }
+        table[index] = value;
+    }
+    table
+}
+
+static CRC32_TABLE: LazyLock<[u32; 256]> = LazyLock::new(create_crc32_table);
+
+pub(crate) fn crc32(bytes: &[u8]) -> u32 {
+    let mut value = 0xffff_ffffu32;
+    for byte in bytes {
+        value = (value >> 8) ^ CRC32_TABLE[((value ^ u32::from(*byte)) & 0xff) as usize];
+    }
+    value ^ 0xffff_ffff
+}
+
+#[cfg(test)]
+fn concat_bytes(chunks: &[&[u8]]) -> Vec<u8> {
+    let total_length: usize = chunks.iter().map(|chunk| chunk.len()).sum();
+    let mut output = Vec::with_capacity(total_length);
+    for chunk in chunks {
+        output.extend_from_slice(chunk);
+    }
+    output
+}
+
+/// Media formats that are already compressed; DEFLATE rarely shrinks them.
+const PRECOMPRESSED_EXTENSIONS: &[&str] = &[
+    "7z", "avi", "avif", "docm", "docx", "gif", "gz", "hdp", "heic", "heif", "jpe", "jpeg", "jpg",
+    "jxr", "m4a", "m4v", "mov", "mp3", "mp4", "png", "pptm", "pptx", "wdp", "webp", "wma", "wmv",
+    "xlsm", "xlsx", "zip",
+];
+
+fn is_precompressed(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, extension)| {
+        PRECOMPRESSED_EXTENSIONS
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(extension))
+    })
+}
+
+fn zip_u32(value: usize, what: &str) -> Result<u32, String> {
+    u32::try_from(value).map_err(|_| format!("{what} exceeds the 4 GiB non-ZIP64 limit"))
+}
+
+/// Writes the package as a ZIP archive.
+///
+/// Entries are written straight into one output buffer in name order. XML and
+/// uncompressed binaries use DEFLATE; already-compressed media, and any entry
+/// that DEFLATE does not shrink, are stored.
+pub fn package_to_bytes(pkg: &OoxmlPackage) -> Result<Vec<u8>, String> {
+    let mut entries: Vec<(&str, &[u8])> = pkg
+        .parts
+        .values()
+        .map(|part| (part.name.as_str(), part.content.as_bytes()))
+        .chain(
+            pkg.binary_assets
+                .iter()
+                .map(|(name, data)| (name.as_str(), data.as_slice())),
+        )
+        .collect();
+
+    entries.sort_by(|left, right| left.0.cmp(right.0));
+
+    if entries.is_empty() {
+        return Err("Cannot create DOCX ZIP from an empty package".to_string());
+    }
+
+    if entries.len() > 0xffff {
+        return Err("Too many ZIP entries for non-ZIP64 writer".to_string());
+    }
+
+    let stored_media: usize = entries
+        .iter()
+        .filter(|(name, _)| is_precompressed(name))
+        .map(|(name, payload)| 30 + name.len() + payload.len())
+        .sum();
+    let mut output = Vec::with_capacity(stored_media + 64 * 1024);
+    let mut central_directory = Vec::with_capacity(entries.iter().map(|(name, _)| 46 + name.len()).sum());
+
+    for (name, payload) in &entries {
+        let name_bytes = name.as_bytes();
+        let crc = crc32(payload);
+        let offset = zip_u32(output.len(), "ZIP archive")?;
+        let uncompressed_size = zip_u32(payload.len(), name)?;
+
+        let deflated = (!is_precompressed(name) && !payload.is_empty())
+            .then(|| miniz_oxide::deflate::compress_to_vec(payload, 6))
+            .filter(|deflated| deflated.len() < payload.len());
+        let (method, data): (u16, &[u8]) = match &deflated {
+            Some(deflated) => (DEFLATE_COMPRESSION, deflated),
+            None => (STORE_COMPRESSION, payload),
+        };
+        let compressed_size = zip_u32(data.len(), name)?;
+
+        let mut local_header = [0u8; 30];
+        write_u32_le(&mut local_header, 0, ZIP_LOCAL_FILE_HEADER_SIGNATURE);
+        write_u16_le(&mut local_header, 4, 20);
+        write_u16_le(&mut local_header, 6, UTF8_FLAG);
+        write_u16_le(&mut local_header, 8, method);
+        write_u32_le(&mut local_header, 14, crc);
+        write_u32_le(&mut local_header, 18, compressed_size);
+        write_u32_le(&mut local_header, 22, uncompressed_size);
+        write_u16_le(&mut local_header, 26, name_bytes.len() as u16);
+        output.extend_from_slice(&local_header);
+        output.extend_from_slice(name_bytes);
+        output.extend_from_slice(data);
+        drop(deflated);
+
+        let mut central_header = [0u8; 46];
+        write_u32_le(&mut central_header, 0, ZIP_CENTRAL_DIRECTORY_SIGNATURE);
+        write_u16_le(&mut central_header, 4, 20);
+        write_u16_le(&mut central_header, 6, 20);
+        write_u16_le(&mut central_header, 8, UTF8_FLAG);
+        write_u16_le(&mut central_header, 10, method);
+        write_u32_le(&mut central_header, 16, crc);
+        write_u32_le(&mut central_header, 20, compressed_size);
+        write_u32_le(&mut central_header, 24, uncompressed_size);
+        write_u16_le(&mut central_header, 28, name_bytes.len() as u16);
+        write_u32_le(&mut central_header, 42, offset);
+        central_directory.extend_from_slice(&central_header);
+        central_directory.extend_from_slice(name_bytes);
+    }
+
+    let central_directory_offset = zip_u32(output.len(), "ZIP archive")?;
+    let central_directory_size = zip_u32(central_directory.len(), "ZIP central directory")?;
+    output.extend_from_slice(&central_directory);
+    drop(central_directory);
+
+    let mut eocd = [0u8; 22];
+    write_u32_le(&mut eocd, 0, ZIP_EOCD_SIGNATURE);
+    write_u16_le(&mut eocd, 8, entries.len() as u16);
+    write_u16_le(&mut eocd, 10, entries.len() as u16);
+    write_u32_le(&mut eocd, 12, central_directory_size);
+    write_u32_le(&mut eocd, 16, central_directory_offset);
+    output.extend_from_slice(&eocd);
+    Ok(output)
+}
+
+pub fn create_minimal_docx_package(document_xml: Option<&str>) -> OoxmlPackage {
+    let document_xml = document_xml.unwrap_or(DEFAULT_DOCUMENT_XML);
+
+    let mut parts = HashMap::new();
+    parts.insert(
+        "[Content_Types].xml".to_string(),
+        OoxmlPart {
+            name: "[Content_Types].xml".to_string(),
+            content: DEFAULT_CONTENT_TYPES_XML.to_string(),
+        },
+    );
+    parts.insert(
+        "_rels/.rels".to_string(),
+        OoxmlPart {
+            name: "_rels/.rels".to_string(),
+            content: DEFAULT_ROOT_RELS_XML.to_string(),
+        },
+    );
+    parts.insert(
+        "word/document.xml".to_string(),
+        OoxmlPart {
+            name: "word/document.xml".to_string(),
+            content: document_xml.to_string(),
+        },
+    );
+    parts.insert(
+        "word/_rels/document.xml.rels".to_string(),
+        OoxmlPart {
+            name: "word/_rels/document.xml.rels".to_string(),
+            content: DEFAULT_DOCUMENT_RELS_XML.to_string(),
+        },
+    );
+
+    OoxmlPackage {
+        parts,
+        binary_assets: HashMap::new(),
+        warnings: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::package::get_part;
+
+    const DOCUMENT_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello DOCX</w:t></w:r></w:p></w:body></w:document>"#;
+
+    struct ZipSourceEntry<'a> {
+        name: &'a str,
+        content: &'a str,
+        deflate: bool,
+    }
+
+    fn create_zip(entries: &[ZipSourceEntry<'_>]) -> Vec<u8> {
+        let mut local_chunks: Vec<Vec<u8>> = Vec::new();
+        let mut central_chunks: Vec<Vec<u8>> = Vec::new();
+        let mut offset = 0u32;
+
+        for entry in entries {
+            let name_bytes = entry.name.as_bytes();
+            let uncompressed = entry.content.as_bytes();
+            let compression_method = if entry.deflate {
+                DEFLATE_COMPRESSION
+            } else {
+                STORE_COMPRESSION
+            };
+            let compressed = if entry.deflate {
+                miniz_oxide::deflate::compress_to_vec(uncompressed, 6)
+            } else {
+                uncompressed.to_vec()
+            };
+            let crc = crc32(uncompressed);
+
+            let mut local = vec![0u8; 30 + name_bytes.len() + compressed.len()];
+            write_u32_le(&mut local, 0, ZIP_LOCAL_FILE_HEADER_SIGNATURE);
+            write_u16_le(&mut local, 4, 20);
+            write_u16_le(&mut local, 6, UTF8_FLAG);
+            write_u16_le(&mut local, 8, compression_method);
+            write_u16_le(&mut local, 10, 0);
+            write_u16_le(&mut local, 12, 0);
+            write_u32_le(&mut local, 14, crc);
+            write_u32_le(&mut local, 18, compressed.len() as u32);
+            write_u32_le(&mut local, 22, uncompressed.len() as u32);
+            write_u16_le(&mut local, 26, name_bytes.len() as u16);
+            write_u16_le(&mut local, 28, 0);
+            local[30..30 + name_bytes.len()].copy_from_slice(name_bytes);
+            local[30 + name_bytes.len()..].copy_from_slice(&compressed);
+            local_chunks.push(local.clone());
+
+            let mut central = vec![0u8; 46 + name_bytes.len()];
+            write_u32_le(&mut central, 0, ZIP_CENTRAL_DIRECTORY_SIGNATURE);
+            write_u16_le(&mut central, 4, 20);
+            write_u16_le(&mut central, 6, 20);
+            write_u16_le(&mut central, 8, UTF8_FLAG);
+            write_u16_le(&mut central, 10, compression_method);
+            write_u16_le(&mut central, 12, 0);
+            write_u16_le(&mut central, 14, 0);
+            write_u32_le(&mut central, 16, crc);
+            write_u32_le(&mut central, 20, compressed.len() as u32);
+            write_u32_le(&mut central, 24, uncompressed.len() as u32);
+            write_u16_le(&mut central, 28, name_bytes.len() as u16);
+            write_u16_le(&mut central, 30, 0);
+            write_u16_le(&mut central, 32, 0);
+            write_u16_le(&mut central, 34, 0);
+            write_u16_le(&mut central, 36, 0);
+            write_u32_le(&mut central, 38, 0);
+            write_u32_le(&mut central, 42, offset);
+            central[46..].copy_from_slice(name_bytes);
+            central_chunks.push(central);
+
+            offset += local.len() as u32;
+        }
+
+        let local_data: Vec<u8> = local_chunks.into_iter().flatten().collect();
+        let central_data: Vec<u8> = central_chunks.into_iter().flatten().collect();
+
+        let mut eocd = vec![0u8; 22];
+        write_u32_le(&mut eocd, 0, ZIP_EOCD_SIGNATURE);
+        write_u16_le(&mut eocd, 4, 0);
+        write_u16_le(&mut eocd, 6, 0);
+        write_u16_le(&mut eocd, 8, entries.len() as u16);
+        write_u16_le(&mut eocd, 10, entries.len() as u16);
+        write_u32_le(&mut eocd, 12, central_data.len() as u32);
+        write_u32_le(&mut eocd, 16, local_data.len() as u32);
+        write_u16_le(&mut eocd, 20, 0);
+
+        concat_bytes(&[&local_data, &central_data, &eocd])
+    }
+
+    #[test]
+    fn throws_on_empty_input() {
+        let error = parse_docx(&[]).unwrap_err();
+        assert!(error.contains("cannot be empty"));
+    }
+
+    #[test]
+    fn parses_stored_zip_entries() {
+        let zip = create_zip(&[
+            ZipSourceEntry {
+                name: "[Content_Types].xml",
+                content: "<Types/>",
+                deflate: false,
+            },
+            ZipSourceEntry {
+                name: "word/document.xml",
+                content: DOCUMENT_XML,
+                deflate: false,
+            },
+        ]);
+        let pkg = parse_docx(&zip).expect("parse stored zip");
+
+        assert!(get_part(&pkg, "word/document.xml")
+            .expect("document part")
+            .content
+            .contains("Hello DOCX"));
+    }
+
+    #[test]
+    fn parses_deflated_zip_entries() {
+        let zip = create_zip(&[
+            ZipSourceEntry {
+                name: "[Content_Types].xml",
+                content: "<Types/>",
+                deflate: true,
+            },
+            ZipSourceEntry {
+                name: "word/document.xml",
+                content: DOCUMENT_XML,
+                deflate: true,
+            },
+        ]);
+        let pkg = parse_docx(&zip).expect("parse deflated zip");
+
+        assert!(get_part(&pkg, "word/document.xml")
+            .expect("document part")
+            .content
+            .contains("Hello DOCX"));
+    }
+
+    #[test]
+    fn writes_and_reparses_docx_zip_archives() {
+        let source = create_minimal_docx_package(Some(DOCUMENT_XML));
+        let zip = package_to_bytes(&source).expect("package to bytes");
+        let reparsed = parse_docx(&zip).expect("reparse docx");
+
+        assert!(reparsed
+            .parts
+            .get("word/document.xml")
+            .expect("document part")
+            .content
+            .contains("Hello DOCX"));
+    }
+    #[test]
+    fn writes_deflated_xml_and_stored_media_that_reparse_exactly() {
+        let mut source = create_minimal_docx_package(Some(DOCUMENT_XML));
+        let photo: Vec<u8> = (0..200_000u32).map(|value| (value.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+        let metafile = vec![7u8; 100_000];
+        source.binary_assets.insert("word/media/photo.png".into(), photo.clone());
+        source.binary_assets.insert("word/media/figure.emf".into(), metafile.clone());
+        source.binary_assets.insert("word/media/empty.bin".into(), Vec::new());
+        let zip = package_to_bytes(&source).expect("package to bytes");
+
+        let entries = parse_central_directory(&zip).expect("central directory");
+        let method = |name: &str| entries.iter().find(|entry| entry.name == name).map(|entry| entry.compression_method);
+        assert_eq!(method("word/document.xml"), Some(DEFLATE_COMPRESSION));
+        assert_eq!(method("word/media/figure.emf"), Some(DEFLATE_COMPRESSION));
+        assert_eq!(method("word/media/photo.png"), Some(STORE_COMPRESSION));
+        assert_eq!(method("word/media/empty.bin"), Some(STORE_COMPRESSION));
+        assert!(zip.len() < photo.len() + 20_000, "metafile and XML should be compressed");
+
+        let reparsed = parse_docx(&zip).expect("reparse docx");
+        assert_eq!(reparsed.binary_assets["word/media/photo.png"], photo);
+        assert_eq!(reparsed.binary_assets["word/media/figure.emf"], metafile);
+        assert!(reparsed.binary_assets["word/media/empty.bin"].is_empty());
+        assert_eq!(reparsed.parts["word/document.xml"].content, source.parts["word/document.xml"].content);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn parallel_entries_preserve_payloads_duplicates_and_error_order() {
+        let mut state = 123456789u32;
+        let payload: String = (0..512 * 1024).map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            char::from(32 + (state % 95) as u8)
+        }).collect();
+        let mut zip = create_zip(&[
+            ZipSourceEntry { name: "word/document.xml", content: DOCUMENT_XML, deflate: false },
+            ZipSourceEntry { name: "payload/a.bin", content: &payload, deflate: true },
+            ZipSourceEntry { name: "payload/b.bin", content: &payload, deflate: true },
+            ZipSourceEntry { name: "payload/a.bin", content: "replacement", deflate: true },
+            ZipSourceEntry { name: "payload/", content: "", deflate: false },
+        ]);
+        let entries = parse_central_directory(&zip).unwrap();
+        let mut inflater = ZipInflater::default();
+        let budget = ExpansionBudget::new(zip.len(), &entries).unwrap();
+        let expected: Vec<_> = entries.iter().map(|entry| {
+            (!entry.name.ends_with('/'))
+                .then(|| extract_entry_data(&zip, entry, &mut inflater, &budget))
+        }).collect();
+        assert_eq!(parallel_entry_data(&zip, &entries, &budget).unwrap(), expected);
+        let parsed = parse_docx(&zip).unwrap();
+        assert_eq!(parsed.binary_assets["payload/a.bin"], b"replacement");
+        assert_eq!(parsed.binary_assets["payload/b.bin"], payload.as_bytes());
+        assert!(!parsed.binary_assets.contains_key("payload/"));
+        let main = entries[0].local_header_offset as usize;
+        let content = main + 30 + read_u16_le(&zip, main + 26) as usize;
+        zip[content] = 0xff;
+        let later = entries[2].local_header_offset as usize;
+        zip[later..later + 4].fill(0);
+        assert!(parse_docx(&zip).unwrap_err().starts_with("Invalid or unsupported XML encoding:"));
+    }
+
+    #[test]
+    fn expansion_is_bounded_by_the_size_of_the_archive() {
+        let zeros = "0".repeat(100 * 1024 * 1024);
+        let document = ZipSourceEntry { name: "word/document.xml", content: DOCUMENT_XML, deflate: true };
+        let bomb = ZipSourceEntry { name: "word/media/a.bin", content: &zeros, deflate: true };
+        let error = parse_docx(&create_zip(&[document, bomb])).unwrap_err();
+        assert!(error.contains("expanded size limit exceeded"), "{error}");
+    }
+
+    #[test]
+    fn entries_that_share_data_are_an_error() {
+        let payload = "x".repeat(100_000);
+        let mut zip = create_zip(&[
+            ZipSourceEntry { name: "word/document.xml", content: DOCUMENT_XML, deflate: true },
+            ZipSourceEntry { name: "word/media/a.bin", content: &payload, deflate: false },
+            ZipSourceEntry { name: "word/media/b.bin", content: "y", deflate: false },
+        ]);
+        let entries = parse_central_directory(&zip).unwrap();
+        // Points the last entry at the data of the one before it.
+        let name = zip.windows(16).rposition(|bytes| bytes == b"word/media/b.bin").unwrap();
+        let header = name - 46;
+        write_u32_le(&mut zip, header + 20, payload.len() as u32);
+        write_u32_le(&mut zip, header + 24, payload.len() as u32);
+        write_u32_le(&mut zip, header + 42, entries[1].local_header_offset);
+        let error = parse_docx(&zip).unwrap_err();
+        assert!(error.contains("overlapping entries"), "{error}");
+    }
+}

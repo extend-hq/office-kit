@@ -1,0 +1,143 @@
+name: Release Python packages
+on:
+  pull_request:
+    paths: &python-paths
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'FONT-DATA-LICENSE'
+      - 'LICENSE'
+      - 'browser/notices.mjs'
+      - 'python/**'
+      - 'scripts/bindings.py'
+      - 'scripts/binding_inputs.py'
+      - 'scripts/release.py'
+      - '.github/workflows/python-release.yml'
+  push:
+    branches: [main]
+    paths: *python-paths
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and test the packages without publishing them
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  queue: max
+
+jobs:
+  sdist:
+    if: github.event_name != 'push' || !github.event.created
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        package: [office-art, pages, slides]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30
+        with:
+          toolchain: 1.93.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+      - run: python3 scripts/bindings.py check
+      - run: node python/prepare.mjs ${{ matrix.package }}
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b
+        with:
+          command: sdist
+          args: --out dist
+          working-directory: python/${{ matrix.package }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: python-${{ matrix.package }}-sdist
+          path: python/${{ matrix.package }}/dist/*.tar.gz
+          if-no-files-found: error
+
+  wheels:
+    if: github.event_name != 'push' || !github.event.created
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [office-art, pages, slides]
+        platform:
+          - { name: linux-x86_64, runner: ubuntu-latest, target: x86_64, manylinux: auto }
+          - { name: linux-aarch64, runner: ubuntu-24.04-arm, target: aarch64, manylinux: auto }
+          - { name: macos-arm64, runner: macos-15, target: aarch64 }
+          - { name: macos-x86_64, runner: macos-15-intel, target: x86_64 }
+          - { name: windows-x64, runner: windows-latest, target: x64 }
+    runs-on: ${{ matrix.platform.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30
+        with:
+          toolchain: 1.93.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.10'
+      - run: node python/prepare.mjs ${{ matrix.package }}
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b
+        with:
+          target: ${{ matrix.platform.target }}
+          manylinux: ${{ matrix.platform.manylinux }}
+          args: --release --locked --out dist
+          working-directory: python/${{ matrix.package }}
+      - name: Test the wheel
+        run: |
+          python -m pip install pytest
+          python -m pip install --no-index --find-links python/${{ matrix.package }}/dist extend-${{ matrix.package }}
+          python -m pytest python/${{ matrix.package }}/tests
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: python-${{ matrix.package }}-${{ matrix.platform.name }}
+          path: python/${{ matrix.package }}/dist/*.whl
+          if-no-files-found: error
+
+  publish:
+    needs: [sdist, wheels]
+    if: >-
+      github.repository == 'extend-hq/office-kit' &&
+      github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' &&
+      !inputs.dry_run
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: python-*
+          path: built
+          merge-multiple: true
+      - id: pending
+        name: Select unpublished versions
+        run: |
+          mkdir dist
+          for name in $(python3 scripts/bindings.py pending pypi | python3 -c 'import json, sys; print(" ".join(json.load(sys.stdin)))'); do
+            cp built/extend_${name//-/_}-* dist/
+          done
+          ls dist
+          echo "count=$(ls dist | wc -l)" >> "$GITHUB_OUTPUT"
+      - if: steps.pending.outputs.count != '0'
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+        with:
+          packages-dir: dist

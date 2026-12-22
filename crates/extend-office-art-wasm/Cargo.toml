@@ -1,0 +1,24 @@
+[package]
+name = "extend-office-art-wasm"
+version = "0.3.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "WebAssembly bindings for the Office picture, shape and ink renderer"
+readme = "README.md"
+keywords = ["ooxml", "drawingml", "svg", "pictures", "wasm"]
+categories = ["graphics", "wasm"]
+include = ["src/**", "Cargo.toml", "README.md", "LICENSE"]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+extend-office-art = { version = "=0.3.0", path = "../extend-office-art" }
+js-sys.workspace = true
+serde.workspace = true
+serde-wasm-bindgen.workspace = true
+wasm-bindgen.workspace = true
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = false

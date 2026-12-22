@@ -1,0 +1,9 @@
+# PowerPoint package relationships
+
+The local `relationships2` build resolves the main presentation through the package's `officeDocument` relationship. Layouts, masters, themes, notes, table styles, comments, comment authors and image/audio/video assets resolve through their relationship roles rather than assuming a particular folder. Core and extended properties also follow package relationships. Relative paths and package-absolute paths are supported; source-part and asset identities retain the resolved package names for downstream consumers.
+
+The relationship parser decodes each relationship's attributes once, retaining target, type and external mode in one record. Chart, diagram, control and comment discovery reuse those records instead of reparsing relationship XML. Existing missing-type compatibility fallbacks remain for conventional structural paths. Conventional media-folder discovery also remains for compatibility. External relationships are not treated as embedded parts by the new structural lookups.
+
+Both transitional and strict Office relationship prefixes are recognized. Modern comments use their separate Microsoft relationship type; their existing text extraction is preserved. This does not implement typed modern comment threads, mentions, resolution state or replies.
+
+The implementation follows the package structure described in Microsoft's [PresentationML documentation](https://learn.microsoft.com/en-us/office/open-xml/presentation/structure-of-a-presentationml-document), the [main-part relationship requirements](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/32be961f-d71a-4812-913f-b675c79aa88a), and the [modern Comment Part contract](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-pptx/b85a9293-bdca-4c6b-a554-8f3918db9791).
