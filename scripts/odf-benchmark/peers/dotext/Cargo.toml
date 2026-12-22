@@ -10,7 +10,7 @@ publish = false
 dotext = "=0.1.1"
 # dotext turns off zip's default features, which leaves it unable to inflate entries. The
 # bzip2 default stays off: OpenDocument files do not use it.
-zip = { version = "0.2", default-features = false, features = ["deflate"] }
+zip = { version = "9.0", default-features = false, features = ["deflate"] }
 
 [profile.release]
 opt-level = 3
